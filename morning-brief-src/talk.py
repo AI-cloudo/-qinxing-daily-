@@ -1073,7 +1073,15 @@ def chain_overview(egg_avg, egg_dir, old_price, old_dir,
         d_down, d_up, d_flat = _split_chg(nd.get("rows"))
         b = _bias(d_up, d_down, d_flat)
         if b == "down":
-            sh_why += "；明天%d个地方跌、%d个平，要往下" % (len(d_down), len(d_flat))
+            # 2026-11-30 修：原来不管苗价方向，一律写「要往下」。
+            # 可苗价还涨着的时候，正文说的是「不是掉头往下走」（回调），
+            # 链条横幅却喊「要往下」——同一页两句话打架，销售照着念会报错方向。
+            # 只有苗也在跌（真掉头）才配说「要往下」，其余说「还在吐回快涨那段」。
+            if cb == "down":
+                sh_why += "；明天%d个地方跌、%d个平，要往下" % (len(d_down), len(d_flat))
+            else:
+                sh_why += ("；明天%d个地方跌、%d个平，还是在吐回前面涨快的那段"
+                           % (len(d_down), len(d_flat)))
         elif b == "up":
             sh_why += "；明天%d个地方还在涨" % len(d_up)
         else:
@@ -1138,10 +1146,26 @@ def verdict(egg_avg, egg_dir, old_p, old_dir, sh_p, sh_dir,
             d_down, d_up, d_flat = _split_chg(nd.get("rows"))
             tail = _counts_txt(d_up, d_down, d_flat)
             b = _bias(d_up, d_down, d_flat)
+            # 「拐头」只能在方向真的反转时说。
+            # 2026-11-30 修：原来只要明天偏跌就写「明天就拐头了」，
+            # 可 11/30 是「今天已经连跌2天、明天接着跌」——根本没拐头，
+            # 而且正文同一页写着「不是掉头往下走」「苗一转跌才是真拐头」，
+            # 开头这句跟正文直接打架，销售照着念会报错方向。
+            # 所以要先看今天的方向：同向延续说「接着」，反向才叫「拐头」。
             if b == "down":
-                lead += "，可明天（%s）就拐头了——%s" % (nd.get("date"), tail)
+                if sh_dir == "down":
+                    lead += "，明天（%s）接着跌——%s" % (nd.get("date"), tail)
+                elif sh_dir == "up":
+                    lead += "，可明天（%s）就拐头了——%s" % (nd.get("date"), tail)
+                else:
+                    lead += "，明天（%s）就要跌了——%s" % (nd.get("date"), tail)
             elif b == "up":
-                lead += "，明天（%s）接着涨——%s" % (nd.get("date"), tail)
+                if sh_dir == "up":
+                    lead += "，明天（%s）接着涨——%s" % (nd.get("date"), tail)
+                elif sh_dir == "down":
+                    lead += "，明天（%s）要涨回来——%s" % (nd.get("date"), tail)
+                else:
+                    lead += "，明天（%s）就要涨了——%s" % (nd.get("date"), tail)
             elif d_up or d_down:
                 # 个别地方在动，但没成气候 —— 不能写成「接着涨」
                 lead += ("，明天（%s）基本持平——%s，就个别地方动，别当方向"
@@ -1218,8 +1242,17 @@ def today_action(egg_avg, egg_dir, old_dir, sh_dir, gj_dir,
 
     # 三黄鸡怎么谈
     if sh_turn_down:
-        out.append(("谈三黄鸡", "817涨了几天，明天开始跌。跟客户别当涨价谈，"
-                               "可以拿这个说'原料已经在回落'，把单子定下来。"))
+        # 2026-11-30 修：原来固定写「817涨了几天，明天开始跌」，
+        # 可 11/30 是 817 已经连跌2天、明天再跌——「涨了几天」「明天开始跌」
+        # 两句都是错的（正文写的是「已经连跌2天」）。销售照着说会把方向讲反。
+        # 现在按今天的方向分两种说法。
+        if sh_dir == "down":
+            out.append(("谈三黄鸡", "817今天跌了，明天出的价还是跌的。"
+                                   "跟客户就照实说'原料在回落'，"
+                                   "别再往高的报，把单子定下来。"))
+        else:
+            out.append(("谈三黄鸡", "817涨了几天，明天开始跌。跟客户别当涨价谈，"
+                                   "可以拿这个说'原料已经在回落'，把单子定下来。"))
     elif sh_dir == "up" and chick_dir == "down":
         # 苗价在跌 → 跟正文「成本撑不住、这涨别当趋势」保持一条线（11-19 修）
         out.append(("谈三黄鸡", "817这两天在涨，但鸡苗在往下跌，成本这头撑不住，"
