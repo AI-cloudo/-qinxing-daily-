@@ -910,9 +910,16 @@ def sanhuang_factors(price, dir_, next_day=None, chick_egg=None,
                 if dir_ == "up" \
                 else "三黄鸡817%s，%s%s（明天要跌）" % (
                     _dir_word(dir_), p, _stamp(ctx, "三黄鸡"))
-        elif nb == "up" and dir_ != "up":
-            head = "三黄鸡817%s，%s%s（明天还涨）" % (
-                _dir_word(dir_), p, _stamp(ctx, "三黄鸡"))
+        elif nb == "up":
+            # 2026-12-01 修：原来只在「今天不是涨」时加括号，且一律写「明天还涨」。
+            # 可 12/1 是今天连跌3天、明天要涨回来 ——「还涨」听着像今天在涨，
+            # 跟正文「跌了3天」直接打架。现在按今天的方向分开说。
+            if dir_ == "up":
+                head = "三黄鸡817涨到%s%s（明天还涨）" % (p, _stamp(ctx, "三黄鸡"))
+            elif dir_ == "down":
+                head = "三黄鸡817跌了，%s%s（明天要涨回来）" % (p, _stamp(ctx, "三黄鸡"))
+            else:
+                head = "三黄鸡817没动，%s%s（明天要涨）" % (p, _stamp(ctx, "三黄鸡"))
     return {"head": head, "factors": f}
 
 
@@ -1036,13 +1043,16 @@ def chain_overview(egg_avg, egg_dir, old_price, old_dir,
                    sh_price, sh_dir, gj_price, gj_dir, next_day=None, ctx=None,
                    chick_egg=None):
     """用箭头串起来，销售一眼就能看懂"为什么这几个价会一起动"。"""
-    e = _yuan(egg_avg) if egg_avg is not None else "—"
     o = _yuan(old_price) if old_price is not None else "—"
     s = _yuan(sh_price) if sh_price is not None else "—"
     g = _yuan(gj_price) if gj_price is not None else "—"
-    d_egg = _dmark(ctx, "鸡蛋")
     d_sh = _dmark(ctx, "三黄鸡")
     d_gj = _dmark(ctx, "公鸡")
+    # 2026-12-01 修：这一行原本带的是**鸡蛋**的价 + 鸡蛋的箭头，
+    # 可它挂在「→ 老母鸡」后面 —— 横幅上就变成「老母鸡 3块9毛1」，
+    # 跟正文里老母鸡 4块5毛7 直接打架（销售照着念就会报错价）。
+    # 现在这条链的状态一律显示**箭头指向的那一头**（老母鸡）。
+    d_old = _dmark(ctx, "老母鸡")
 
     # 817 这条链的因果方向必须跟正文「为什么涨/为什么跌」一致。
     # 2026-11-20 修：原来这里写死「鸡苗贵→养鸡成本高→卖鸡的要价硬」，
@@ -1095,10 +1105,14 @@ def chain_overview(egg_avg, egg_dir, old_price, old_dir,
     else:
         egg_why = "蛋价涨→养鸡的留着鸡下蛋→鸡价涨；蛋价跌→鸡价跟着松"
 
+    # 2026-12-01 修：第一条链的状态原本带的是**鸡蛋**的价（e/d_egg/egg_dir），
+    # 可这一行挂在「→ 老母鸡」后面 —— 页面上就成了「老母鸡 3块9毛1」，
+    # 跟正文的老母鸡 4块5毛7 直接矛盾（销售照着念就会报错价）。
+    # 另外两行都是带**箭头指向那一头**的价（三黄鸡、公鸡），这里保持一致。
     return [
         {"from": "鸡蛋", "to": "老母鸡",
          "why": egg_why,
-         "state": "%s%s %s" % (e, d_egg, _arrow(egg_dir))},
+         "state": "%s%s %s" % (o, d_old, _arrow(old_dir))},
         {"from": "鸡苗·收鸡", "to": "三黄鸡817",
          "why": sh_why,
          "state": "%s%s %s" % (s, d_sh, _arrow(sh_dir))},
@@ -1261,6 +1275,20 @@ def today_action(egg_avg, egg_dir, old_dir, sh_dir, gj_dir,
     elif sh_dir == "up":
         out.append(("谈三黄鸡", "817在涨，三黄鸡成本跟着上。"
                                "谈的时候把原因讲清楚，别让对方以为是乱涨。"))
+    elif sh_dir == "down" and not sh_turn_down:
+        # 2026-12-01 修：原来只覆盖了「明天要跌」和「今天在涨」两种情况，
+        # 「今天跌、明天要涨回来」（V 形）这个组合一条分支都没有 ——
+        # 结果 12/1 销售段里【谈三黄鸡】整行消失，而 817 恰恰是当天
+        # 唯一有动静的品类，销售最需要话术的那一段反倒没了。
+        # 现在按明天的方向分开说，跟正文「明天要涨/持平」保持一致。
+        if _bias(d_up, d_down, d_flat) == "up":
+            out.append(("谈三黄鸡", "817今天跌了，但明天（%s）出的价是涨的，%s。"
+                                   "跟客户谈的时候按明天的数走，今天别再往低了报。"
+                                   % (nd.get("date"), _counts_txt(d_up, d_down, d_flat))))
+        else:
+            out.append(("谈三黄鸡", "817今天跌了，明天（%s）出的价基本持平。"
+                                   "跟客户就照实说'原料在回落'，别再往高的报。"
+                                   % nd.get("date")))
 
     # 推公鸡
     if gj_dir == "flat" and gj_days is not None and gj_days >= 40:
