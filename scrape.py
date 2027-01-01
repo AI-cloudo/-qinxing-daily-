@@ -15,6 +15,8 @@ import sys
 import time
 import datetime
 import urllib.request
+import urllib.parse
+import html as html_lib
 
 BASE = "https://www.jbzyw.com"
 UA = {"User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15"}
@@ -1676,6 +1678,198 @@ def run_selfcheck(d, today):
     return level
 
 
+# ===== 2027-01-01 博亚和讯兜底：jbzyw 封 GitHub Actions 出口 IP（403）时顶替 =====
+def boyar_find_latest(kw, title_key):
+    """博亚搜索页发现最新一期 (article_id, url, 'M/D', (Y,M,D))；失败返回 None。"""
+    h = boyar_fetch("https://www.boyar.cn/search/%s.html" % urllib.parse.quote(kw), timeout=25)
+    if not h:
+        return None
+    cands = []
+    for m in re.finditer(r'href="(/article/(\d+)\.html)"[^>]*>(.{0,300}?)</a>', h, re.S):
+        t = re.sub(r"\s+", " ", html_lib.unescape(re.sub(r"<[^>]+>", "", m.group(3)))).strip()
+        if title_key not in t:
+            continue
+        dm = re.search(r"(\d{4})年(\d{1,2})月(\d{1,2})日", t)
+        if dm:
+            cands.append((int(m.group(2)), "https://www.boyar.cn" + m.group(1),
+                          "%d/%d" % (int(dm.group(2)), int(dm.group(3))),
+                          (int(dm.group(1)), int(dm.group(2)), int(dm.group(3)))))
+    cands.sort(key=lambda x: x[0], reverse=True)
+    return cands[0] if cands else None
+
+
+def boyar_tables(h):
+    """解析博亚正文静态 <table> → [[cells], ...]"""
+    out = []
+    for tb in re.finditer(r"<table.*?</table>", h, re.S):
+        rows = []
+        for tr in re.finditer(r"<tr.*?</tr>", tb.group(0), re.S):
+            cells = [re.sub(r"\s+", " ", html_lib.unescape(re.sub(r"<[^>]+>", "", c))).strip()
+                     for c in re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", tr.group(0), re.S)]
+            if cells:
+                rows.append(cells)
+        if rows:
+            out.append(rows)
+    return out
+
+
+def _boyar_card_update(d, name, val, date_short, note, chart_name=None):
+    """只更新速览卡末值/追加新点，保持 dates 与 values 等长、升序、不补历史点。"""
+    card = next((c for c in d.get("trend_cards", []) if c.get("name") == name), None)
+    if not card:
+        return
+    if chart_name and (card.get("chart") or {}).get("name") != chart_name:
+        print("[warn] 博亚兜底跳过 %s：chart.name 与口径不符" % name)
+        return
+    ch = card.setdefault("chart", {"dates": [], "name": chart_name or "", "series": []})
+    dates = ch.get("dates") or []
+    if not ch.get("series"):
+        ch["series"] = [{"name": chart_name or name, "values": []}]
+    sv = ch["series"][0].get("values") or []
+
+    def _sk(s):
+        m = re.match(r"(\d+)/(\d+)", str(s) or "")
+        return (int(m.group(1)), int(m.group(2))) if m else (0, 0)
+
+    if dates and _sk(dates[-1]) >= _sk(date_short):
+        base = dates[:-1]
+        if base and _sk(base[-1]) == _sk(date_short):
+            base = base[:-1]
+        tail = False
+    else:
+        base = dates[-9:]
+        tail = True
+    if len(sv) > len(base):
+        sv = sv[-len(base):] if tail else sv[:len(base)]
+    prev = sv[-1] if sv else None
+    ch["dates"] = base[-9:] + [date_short]
+    ch["series"][0]["values"] = sv + [round(float(val), 3)]
+    card["price"] = fmt(round(float(val), 2))
+    if prev is None:
+        card["dir"] = "flat"
+    else:
+        dd = round(float(val) - float(prev), 3)
+        card["dir"] = "flat" if abs(dd) < 0.005 else ("up" if dd > 0 else "down")
+    card["note"] = note
+
+
+def apply_boyar_fallback(d, jbzyw_ok):
+    """jbzyw 被封（403）时，用博亚和讯日更静态表顶替 817 / 白羽 / 鸡蛋主产区。
+    只改博亚能覆盖的项；老母鸡卡（铁律2.5）、公鸡卡（铁律2）、博亚分省淘汰鸡表、
+    博亚鸡蛋销区表、Mysteel 日更表、山东冻品成交区间表一律不碰。"""
+    if jbzyw_ok:
+        return
+    print("[兜底] 鸡病专业网不可达 → 启用博亚和讯替代源")
+    # ---- 1) 817鸡苗和毛鸡价格早报 → 三黄鸡速览卡 + 板块三 817 主表 ----
+    f817 = boyar_find_latest("817", "817鸡苗和毛鸡价格早报")
+    if f817:
+        h = boyar_fetch(f817[1], timeout=30)
+        ts = boyar_tables(h) if h else []
+        if ts:
+            big, small, rows = [], [], []
+            for r in ts[0][1:]:
+                if len(r) < 5:
+                    continue
+                try:
+                    sv, bv = float(r[3]), float(r[4])
+                except ValueError:
+                    continue
+                big.append(bv)
+                small.append(sv)
+                rows.append([r[0] + r[1], "大规格", fmt(bv), trend_cell(bv, None), "数据" + f817[2]])
+                rows.append([r[0] + r[1], "小规格1.5-1.7斤", fmt(sv), trend_cell(sv, None), "数据" + f817[2]])
+            if big:
+                # 对齐原口径：大规格 6 点 + 小规格 1 点（取小规格均值）→ 7 点均价
+                avg817 = round((sum(big) + sum(small) / len(small)) / (len(big) + 1), 3)
+                note817 = ("冻品流通口径·817肉杂棚前：%d 点均价 %s 元/斤（大规格 %d 点 %s、"
+                           "小规格 %s）；数据源：博亚和讯《817鸡苗和毛鸡价格早报》%s（鸡病专业网"
+                           "对云端出口 IP 限访，已切换）；本卡口径＝用户实际采购的 817 系冻品原料，"
+                           "农财宝典快大类仅作分省参照。"
+                           % (len(big) + 1, fmt(round(avg817, 2)), len(big),
+                              fmt(round(sum(big) / len(big), 2)),
+                              fmt(round(sum(small) / len(small), 2)), f817[2]))
+                _boyar_card_update(d, "三黄鸡", avg817, f817[2], note817, "817肉杂棚前均价")
+                sec3 = d["sections"][2]
+                t817 = sec3["tables"][1]
+                t817["cap"] = ("817肉杂棚前价（冻品三黄鸡原料基准·云端每日更新）· 数据源：博亚和讯"
+                               "《817鸡苗和毛鸡价格早报》%s（鸡病专业网对云端出口 IP 限访，已切换）"
+                               % f817[2])
+                t817["rows"] = rows
+                sec3["tag"] = re.sub(r"817肉杂棚前\s*数据\s*\d+/\d+",
+                                     "817肉杂棚前 数据 " + f817[2], sec3["tag"])
+                print("[兜底] 817: %s 元/斤（%s，%d市）" % (fmt(round(avg817, 2)), f817[2], len(big)))
+    # ---- 2) 全国白羽肉毛鸡价格汇总 → 白羽速览卡 + 板块五山东棚前表 ----
+    fby = boyar_find_latest("毛鸡", "全国白羽肉毛鸡价格汇总")
+    if fby:
+        h = boyar_fetch(fby[1], timeout=30)
+        ts = boyar_tables(h) if h else []
+        if ts:
+            sd, rows, prov = [], [], ""
+            for r in ts[0][1:]:
+                if len(r) == 5:
+                    prov, city, price, chg = r[0], r[1], r[2], r[3]
+                elif len(r) == 4:
+                    city, price, chg = r[0], r[1], r[2]
+                else:
+                    continue
+                try:
+                    pv, cv = float(price), float(chg)
+                except ValueError:
+                    continue
+                if prov == "山东":
+                    sd.append(pv)
+                    rows.append([city, fmt(pv), trend_cell(pv, round(pv - cv, 2))])
+            if sd:
+                av = round(sum(sd) / len(sd), 3)
+                note_by = ("山东%d市棚前均价（%s数据）· 数据源：博亚和讯《全国白羽肉毛鸡价格汇总》"
+                           "（鸡病专业网对云端出口 IP 限访，已切换）· 云端每日更新"
+                           % (len(sd), fby[2]))
+                _boyar_card_update(d, "白羽肉鸡", av, fby[2], note_by)
+                sec5 = d["sections"][4]
+                t0 = sec5["tables"][0]
+                t0["cap"] = ("山东各市棚前收购价【日更 %s】· 源：博亚和讯《全国白羽肉毛鸡价格汇总》"
+                             "（鸡病专业网对云端出口 IP 限访，已切换）" % fby[2])
+                t0["rows"] = rows
+                sec5["tag"] = re.sub(r"数据日期\s*\d+/\d+\s*·\s*鸡病专业网",
+                                     "数据日期 " + fby[2] + " · 博亚和讯", sec5["tag"])
+                print("[兜底] 白羽: %s 元/斤（%s，山东%d市）" % (fmt(round(av, 2)), fby[2], len(sd)))
+    # ---- 3) 全国部分地区鸡蛋出场价格 → 板块二主产区表 ----
+    feg = boyar_find_latest("鸡蛋", "全国部分地区鸡蛋出场价格")
+    if feg:
+        h = boyar_fetch(feg[1], timeout=30)
+        ts = boyar_tables(h) if h else []
+        if ts:
+            byprov = {}
+            for r in ts[0]:
+                if len(r) < 6 or "鸡蛋出场价格" in r[0] or r[0] == "省份":
+                    continue
+                prov, _area, _var, _prev, cur, chg = r[:6]
+                try:
+                    cv, dv = float(cur), float(chg)
+                except ValueError:
+                    continue
+                p = re.sub(r"(省|市)$", "", prov)
+                byprov.setdefault(p, []).append((cv, dv))
+            if byprov:
+                rows = []
+                for p, vals in sorted(byprov.items(), key=lambda x: -sum(v[0] for v in x[1]) / len(x[1])):
+                    av = sum(v[0] for v in vals) / len(vals)
+                    dc = sum(v[1] for v in vals) / len(vals)
+                    rows.append([p, fmt(round(av, 2)), trend_cell(av, round(av - dc, 2)),
+                                 "涨为主" if dc > 0.005 else ("落为主" if dc < -0.005 else "稳为主")])
+                sec2 = d["sections"][1]
+                t0 = sec2["tables"][0]
+                t0["cap"] = ("主产省鸡蛋出场价均值【日更 %s】· 源：博亚和讯《全国部分地区鸡蛋出场价格》"
+                             "（鸡病专业网对云端出口 IP 限访，已切换）" % feg[2])
+                t0["rows"] = rows
+                sec2["tag"] = ("数据日期 %s · 博亚和讯 · 云端自动更新　|　博亚和讯蛋价 %s"
+                               % (feg[2], feg[2]))
+                print("[兜底] 鸡蛋: %d省（%s）" % (len(rows), feg[2]))
+    # 板块一鸡病佐证表已不可得，tag 去除误导性 "?"
+    d["sections"][0]["tag"] = re.sub(r"　\|　鸡病汇总.*$", "　|　鸡病专业网限访（已切换博亚主口径）",
+                                     d["sections"][0]["tag"])
+
+
 def main():
     today = datetime.date.today()
     date_cn = "%d年%d月%d日" % (today.year, today.month, today.day)
@@ -3286,6 +3480,12 @@ def main():
             last_pos[_key(seg)] = i       # 同 key 记录最后一次出现位置
         kept = [seg for i, seg in enumerate(segs) if last_pos[_key(seg)] == i]
         s["tag"] = "　|　".join(kept)
+
+    # 2027-01-01：jbzyw 403 时用博亚和讯日更静态表顶替 817/白羽/鸡蛋主产区
+    try:
+        apply_boyar_fallback(d, bool(arts))
+    except Exception as e:
+        print("[warn] 博亚兜底异常（不影响已有数据）:", e)
 
     with open(os.path.join(HERE, "data.json"), "w", encoding="utf-8") as f:
         json.dump(d, f, ensure_ascii=False, separators=(",", ":"))
