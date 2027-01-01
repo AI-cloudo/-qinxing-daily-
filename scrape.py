@@ -1760,6 +1760,18 @@ def apply_boyar_fallback(d, jbzyw_ok):
     if jbzyw_ok:
         return
     print("[兜底] 鸡病专业网不可达 → 启用博亚和讯替代源")
+    # 一次性口径切换重置（2027-01-01）：817/白羽由鸡病网换博亚，两源报价点不同，
+    # 绝不能用新口径末值减旧口径前值算涨跌（会把换源台阶当成当日暴跌播给视频号）。
+    if d.setdefault("meta", {}).get("boyar_caliber") != "2027-01-01":
+        for _nm, _sname in (("三黄鸡", "817肉杂棚前均价"), ("白羽肉鸡", "山东棚前均价")):
+            _ck = next((c for c in d.get("trend_cards", []) if c.get("name") == _nm), None)
+            if _ck is not None:
+                _ch = _ck.setdefault("chart", {})
+                _ch["dates"] = []
+                _ch["series"] = [{"name": _sname, "style": "solid", "show_points": True, "values": []}]
+                _ck["dir"] = "flat"
+        d["meta"]["boyar_caliber"] = "2027-01-01"
+        print("[口径切换] 817/白羽卡重置为博亚同口径序列，避免换源台阶误判涨跌")
     # ---- 1) 817鸡苗和毛鸡价格早报 → 三黄鸡速览卡 + 板块三 817 主表 ----
     f817 = boyar_find_latest("817", "817鸡苗和毛鸡价格早报")
     if f817:
