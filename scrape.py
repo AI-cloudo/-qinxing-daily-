@@ -1870,6 +1870,116 @@ def apply_boyar_fallback(d, jbzyw_ok):
                                      d["sections"][0]["tag"])
 
 
+MYSTEEL_ROOSTER_CARD = "青脚麻鸡4省棚前均价"
+
+
+def _mysteel_rooster_fetch(url):
+    """解析单篇 Mysteel《全国主要市场青脚麻鸡价格汇总表》→ (日期, 均价, 省份行, 涨跌词, 涨跌值)。"""
+    body = fetch(url, timeout=25, headers=PC_UA)
+    txt = re.sub(r"<script.*?</script>|<style.*?</style>", "", body, flags=re.S)
+    txt = re.sub(r"\s+", " ", html_lib.unescape(re.sub(r"<[^>]+>", " ", txt)))
+    sm = re.search(r"全国主要市场青脚麻鸡棚前收购价汇总：(.+?)。市场均价为([\d.]+)元/斤，"
+                   r"较前一交易日(上涨|下跌|持平)([\d.]+)元/斤", txt)
+    if not sm:
+        return None
+    seg, avg_s, chg_word, chg_s = sm.group(1), sm.group(2), sm.group(3), sm.group(4)
+    dm = re.search(r"(\d{4})年(\d{1,2})月(\d{1,2})日", txt)
+    date_short = ("%d/%d" % (int(dm.group(2)), int(dm.group(3)))) if dm else ""
+    rows = []
+    for pm in re.finditer(r"(山东|安徽|江苏|河南)([\d.]+)元/斤，(涨|跌|稳|持平)([\d.]+)?", seg):
+        prov, pv, cw, cv = pm.group(1), float(pm.group(2)), pm.group(3), pm.group(4)
+        pd = "up" if cw == "涨" else ("down" if cw == "跌" else "flat")
+        ct = ("↑%s" % cv) if (pd == "up" and cv) else (("↓%s" % cv) if (pd == "down" and cv) else
+                                                      ({"up": "↑", "down": "↓", "flat": "→"}[pd]))
+        rows.append([prov, "青脚麻公鸡（棚前）", fmt(pv), {"t": ct, "dir": pd}, "数据" + date_short])
+    return (date_short, float(avg_s), rows, chg_word, chg_s) if (date_short and rows) else None
+
+
+def apply_mysteel_rooster(d, jbzyw_ok):
+    """鸡病专业网云端 403 时，用 Mysteel《全国主要市场青脚麻鸡价格汇总表》续接公鸡卡与板块四。
+
+    该源为棚前收购价口径（山东/安徽/江苏/河南），正文自带涨跌，工作日日更、云端直抓可达，
+    保证电脑不开机也能每日自动更新，不依赖本机补抓。口径切换时重置走势序列并用同源历史重建，
+    绝不把旧口径价格与新口径价格画在同一条线上。
+    """
+    if jbzyw_ok:
+        return
+    try:
+        home = fetch("https://jiye.mysteel.com/", timeout=25, headers=PC_UA)
+        cands = []
+        for m in re.finditer(r'href="(https?://[^"]+)"[^>]*>(.{0,200}?)</a>', home, re.S):
+            t = re.sub(r"\s+", " ", html_lib.unescape(re.sub(r"<[^>]+>", "", m.group(2)))).strip()
+            if "全国主要市场青脚麻鸡价格汇总表" not in t:
+                continue
+            dm = re.search(r"（(\d{4})(\d{2})(\d{2})）", t)
+            if dm:
+                cands.append(((int(dm.group(1)), int(dm.group(2)), int(dm.group(3))), m.group(1)))
+        if not cands:
+            print("[warn] Mysteel 青脚麻鸡汇总表未发现当期，公鸡沿用上次数据")
+            return
+        cands.sort(key=lambda x: x[0], reverse=True)
+        latest = _mysteel_rooster_fetch(cands[0][1])
+        if not latest:
+            print("[warn] Mysteel 青脚麻鸡汇总表正文解析失败")
+            return
+        date_short, avg, rows, chg_word, chg_s = latest
+        ck = next((c for c in d.get("trend_cards", []) if c.get("name") == "公鸡"), None)
+        # 口径切换检测：旧口径（鸡病专业网各产区均价 6.x）必须与新口径（Mysteel 4省 4.x）分线
+        if ck is not None and (ck.get("chart") or {}).get("name") != MYSTEEL_ROOSTER_CARD:
+            ck.setdefault("chart", {})["dates"] = []
+            ck["chart"]["series"] = [{"name": MYSTEEL_ROOSTER_CARD, "style": "solid",
+                                      "show_points": True, "values": []}]
+            ck["chart"]["name"] = MYSTEEL_ROOSTER_CARD
+            # 当期汇总表自带前一日对照列，据此补一个同口径前日点，走势线不至于只有一个点
+            _body = fetch(cands[0][1], timeout=25, headers=PC_UA)
+            _txt = re.sub(r"\s+", " ", html_lib.unescape(
+                re.sub(r"<[^>]+>", " ", re.sub(r"<script.*?</script>|<style.*?</style>", "", _body, flags=re.S))))
+            _pm = re.search(r"主要市场\s+(\d{1,2})月(\d{1,2})日\s+(\d{1,2})月(\d{1,2})日", _txt)
+            _dv = float(chg_s) * (1 if chg_word == "上涨" else (-1 if chg_word == "下跌" else 0))
+            _hist = []
+            if _pm:
+                _prev_date = "%d/%d" % (int(_pm.group(3)), int(_pm.group(4)))
+                _hist.append((_prev_date, round(avg - _dv, 3)))
+            _hist.append((date_short, avg))
+            ck["chart"]["dates"] = [p[0] for p in _hist]
+            ck["chart"]["series"][0]["values"] = [p[1] for p in _hist]
+            print("[口径切换] 公鸡卡重置为 Mysteel 青脚麻鸡4省棚前均价，同源重建 %d 点" % len(_hist))
+        cdir = "up" if chg_word == "上涨" else ("down" if chg_word == "下跌" else "flat")
+        sec4 = d["sections"][3]
+        sec4["tables"] = [
+            {"headers": ["地区", "品种", "棚前价（元/斤）", "环比", "数据日期"], "rows": rows}
+        ] + [t for t in sec4.get("tables", [])[1:]
+             if "冻品批发价" not in " ".join(str(x) for x in t.get("headers", []))]
+        sec4["tag"] = ("活禽棚前价 · 数据日期 %s · 数据源：Mysteel《全国主要市场青脚麻鸡价格汇总表》· 云端自动更新"
+                       % date_short)
+        sec4["analysis"] = {
+            "title": "📊 公鸡分析（青脚麻鸡棚前价·各省略）",
+            "up": ["Mysteel 汇总表 %s：%d 省棚前均价 %s 元/斤，较前一交易日%s %s 元/斤"
+                   % (date_short, len(rows), fmt(avg), chg_word, chg_s),
+                   "鸡病专业网自 12/29 起拦截云端出口 IP，公鸡口径已切换为 Mysteel 分省棚前收购价；"
+                   "停更源已清退"],
+            "ref": ["青脚麻公鸡棚前价可作冻品公鸡原料成本锚，跨省价差先算运费",
+                    "节前备货常推高棚前价，节后注意回调"],
+        }
+        # 板块三「快大类兄弟品种参照」同源同步
+        if len(d["sections"]) > 3 and len(d["sections"][2].get("tables", [])) > 3:
+            bro = d["sections"][2]["tables"][3]
+            bro["rows"] = [list(r) for r in rows]
+            bro["cap"] = ("快大类兄弟品种参照（Mysteel 全国主要市场青脚麻鸡棚前价 %s）· 与板块四同源，"
+                          "主口径仍为 817 肉杂棚前" % date_short)
+        if ck is not None:
+            note = ("各省青脚麻公鸡棚前收购价 %s 元/斤（%d 省：%s，%s数据）· 较前一交易日%s %s 元/斤 · "
+                    "数据源：Mysteel《全国主要市场青脚麻鸡价格汇总表》· 云端每日自动更新"
+                    % (fmt(avg), len(rows), "、".join("%s%s" % (r[0], r[2]) for r in rows),
+                       date_short, chg_word, chg_s))
+            _boyar_card_update(d, "公鸡", avg, date_short, note, MYSTEEL_ROOSTER_CARD)
+            ck["wt_title"] = "近10日数据点（青脚麻鸡4省棚前均价）"
+        print("[兜底] 公鸡(Mysteel青脚麻鸡): %s 元/斤 dir=%s（%s，%d省，云端自动）"
+              % (fmt(avg), cdir, date_short, len(rows)))
+    except Exception as e:
+        print("[warn] Mysteel 公鸡兜底异常（不影响已有数据）:", e)
+
+
 def main():
     today = datetime.date.today()
     date_cn = "%d年%d月%d日" % (today.year, today.month, today.day)
@@ -3494,6 +3604,12 @@ def main():
         apply_boyar_fallback(d, bool(arts))
     except Exception as e:
         print("[warn] 博亚兜底异常（不影响已有数据）:", e)
+
+    # 2027-01-01：鸡病专业网 403 时用 Mysteel 青脚麻鸡汇总表续接公鸡卡（全云端，不依赖本机）
+    try:
+        apply_mysteel_rooster(d, bool(arts))
+    except Exception as e:
+        print("[warn] Mysteel 公鸡兜底异常（不影响已有数据）:", e)
 
     with open(os.path.join(HERE, "data.json"), "w", encoding="utf-8") as f:
         json.dump(d, f, ensure_ascii=False, separators=(",", ":"))
