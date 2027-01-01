@@ -1767,6 +1767,11 @@ def main():
     print("汇总文章(%s)解析行数: %d" % (sum_date, len(summary_rows)))
 
     cull_by_prov, egg_by_prov = {}, {}
+    # 2027-01-01 修复：jbzyw 列表页 403 时 summary_rows 为空 → cull_by_prov 为空，
+    # 下游（原第2021行等）直接引用 cull_avg 抛 UnboundLocalError，整轮抓取崩溃、
+    # data.json 无法写回（12/29~1/1 连续停更即此因）。预先初始化为空字典，
+    # 让下游判断安全跳过，其余已抓到的源（博亚等）照常写回。
+    cull_avg = {}
     for r in summary_rows:
         if r["cull"]:
             cull_by_prov.setdefault(r["prov"], []).append(float(r["cull"]))
