@@ -28,33 +28,10 @@ PC_UA = {"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWeb
                        "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"}
 
 
-_PROBE_DONE = False
-
-
 def fetch(url, timeout=20, headers=None):
-    global _PROBE_DONE
     req = urllib.request.Request(url, headers=headers or UA)
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            return r.read().decode("utf-8", errors="ignore")
-    except urllib.error.HTTPError as e:
-        if e.code == 403 and "jbzyw.com" in url:
-            attempts = []
-            if "www.jbzyw.com" in url:
-                attempts.append(("m域名", url.replace("https://www.jbzyw.com", "https://m.jbzyw.com"), headers or UA))
-                attempts.append(("带Referer", url, dict(headers or UA, Referer="https://www.jbzyw.com/")))
-                attempts.append(("http明文", url.replace("https://", "http://"), headers or UA))
-            for label, u, h in attempts:
-                try:
-                    r2 = urllib.request.urlopen(urllib.request.Request(u, headers=h), timeout=timeout)
-                    body = r2.read().decode("utf-8", errors="ignore")
-                    print("[probe] jbzyw 403绕行 %s 成功: %s (%d字节)" % (label, u, len(body)))
-                    return body
-                except Exception as e2:
-                    if not _PROBE_DONE:
-                        print("[probe] jbzyw 403绕行 %s 失败: %s" % (label, e2))
-            _PROBE_DONE = True
-        raise
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read().decode("utf-8", errors="ignore")
 
 
 def text_lines(html):
