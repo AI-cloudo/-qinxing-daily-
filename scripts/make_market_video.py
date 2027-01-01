@@ -100,18 +100,22 @@ def caliber(ser):
     if "出场" in nm: return "出场价"
     return "均价"
 
-def trend_of(vals):
-    first, last = vals[0], vals[-1]
-    diff = last - first
-    if abs(diff) < 0.015:
-        return diff, GRAY, "走平", "—", "最近十天基本走平", "行情稳，该卖就卖，不用等。"
+def trend_of(card):
+    """日报只讲当日：按卡片方向与最近两日差算当日涨跌，绝不播十日累计（换源/短序列会算错）。"""
+    vals = card["chart"]["series"][0]["values"]
+    direct = card.get("dir") or "flat"
+    diff = (vals[-1] - vals[-2]) if len(vals) >= 2 else 0.0
+    if direct == "up" and diff <= 0:
+        diff = 0.02
+    if direct == "down" and diff >= 0:
+        diff = -0.02
+    if direct == "flat" or abs(diff) < 0.015:
+        return 0.0, GRAY, "走平", "—", "今天走平", "行情稳，按需拿货，不用追。"
     if diff > 0:
-        big = diff >= 0.06
-        return diff, RED, "小幅上涨" if not big else "持续上涨", "▲", f"最近十天累计涨了{fen_str(diff)}", \
-            "涨得温和，采购不用追高。" if not big else "涨得有点急，采购分批拿货，别一次压满。"
-    big = -diff >= 0.06
-    return diff, GREEN, "小幅回落" if not big else "回落明显", "▼", f"最近十天累计跌了{fen_str(diff)}", \
-        "手里有货的别急着甩，但也别赌反弹。"
+        return diff, RED, "今天上涨", "▲", f"今天涨了{fen_str(diff)}", \
+            "涨得温和，采购不用追高。" if diff < 0.06 else "涨得有点急，采购分批拿货，别一次压满。"
+    return diff, GREEN, "今天回落", "▼", f"今天落了{fen_str(diff)}", \
+        "回调反而是分批拿货的机会，别一次压满。"
 
 def pick_hook(stats, date_iso):
     """每日随机钩子：通用钩子 + 按当日行情现编的数据钩子（按日期定种子，同一天不变）"""
@@ -139,21 +143,9 @@ def build_scenes():
     for c in data["trend_cards"]:
         ser = c["chart"]["series"][0]
         vals = ser["values"]
-        diff, dcolor, dtxt, dmark, trend, advice = trend_of(vals)
+        diff, dcolor, dtxt, dmark, trend, advice = trend_of(c)
         price = float(c["price"])
-        lo, hi = min(vals), max(vals)
-        span = hi - lo
-        if span < 0.02:
-            rng = "十日价格基本贴着走，没有大波动。"
-        else:
-            ratio = (price - lo) / span
-            if ratio >= 0.8:   pos = "贴着区间最高走"
-            elif ratio >= 0.6: pos = "站在区间中上部"
-            elif ratio > 0.4:  pos = "落在区间中位"
-            elif ratio > 0.2:  pos = "落在区间中下部"
-            else:              pos = "贴着区间最低走"
-            rng = f"十日最低{price_cn(lo)}、最高{price_cn(hi)}，现在{pos}。"
-        text = f"{c['name']}，{caliber(ser)}{price_cn(price)}，{trend}。{rng}{advice}"
+        text = f"{c['name']}，{caliber(ser)}{price_cn(price)}，{trend}。{advice}"
         scenes.append(dict(kind="chart", card=c["name"], text=text,
                            dir_color=dcolor, dir_txt=dtxt, dir_mark=dmark))
         stats.append(dict(name=c["name"], diff=diff, dtxt=dtxt,
@@ -191,7 +183,7 @@ def build_summary(stats):
     else:
         tone = f"方向一致向下：{len(downs)}个品类在跌。"
     direction = "涨" if biggest["diff"] > 0 else ("跌" if biggest["diff"] < 0 else "横")
-    headline = tone + (f"动静最大的是{biggest['name']}，十日{direction}了{fen_str(biggest['diff'])}。"
+    headline = tone + (f"动静最大的是{biggest['name']}，今天{direction}了{fen_str(biggest['diff'])}。"
                        if direction != "横" else "各品类都按兵不动。")
     if len(ups) > len(downs):
         advice2 = "上游整体偏强，冻品端成本要抬。该锁的货分批锁，别等回调等了个寂寞。"
@@ -376,7 +368,7 @@ def draw_chart(ax, sc, t):
     no = sc["page"] - 1
     txt(ax, 0.07, 0.872, f"{no:02d}", 30, ACCENT, "bold", ha="left", alpha=k_no)
     txt(ax, 0.07, 0.812, card["name"], 62, INK, "bold", ha="left", alpha=a)
-    txt(ax, 0.07, 0.762, ser.get("name", "全国均价") + " · 近十日走势", 25, SUB, ha="left", alpha=a)
+    txt(ax, 0.07, 0.762, ser.get("name", "全国均价") + " · 近期走势", 25, SUB, ha="left", alpha=a)
 
     # 趋势词：右上角，细字 + 三角/横线符号
     k_dir = ease((t-0.5)/0.25)
@@ -390,7 +382,7 @@ def draw_chart(ax, sc, t):
     txt(ax, 0.07 + 0.098*len(price) + 0.02, 0.675, unit, 28, SUB, ha="left", alpha=k_price)
     if k_price > 0:
         ax.add_patch(plt.Rectangle((0.07, 0.622), 0.11, 0.007, color=ACCENT, alpha=k_price, zorder=2))
-        txt(ax, 0.93, 0.648, f"十日区间 {lo:.2f} – {hi:.2f}", 22, SUB, ha="right", alpha=k_price)
+        txt(ax, 0.93, 0.648, f"数据日期 {dates[-1]}", 22, SUB, ha="right", alpha=k_price)
 
     # 极简折线：墨色细线 + 末端趋势色点
     x0, x1, y0, y1 = 0.09, 0.91, 0.435, 0.585
