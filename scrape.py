@@ -3363,9 +3363,17 @@ def main():
         tags = [s.get("tag", "") for s in d.get("sections", [])]
         data_dates = re.findall(r"(\d+)/(\d+)", " ".join(tags))
         if data_dates:
-            uniq = sorted(set((int(a), int(b)) for a, b in data_dates))
-            oldest, newest = uniq[0], uniq[-1]
             today_md = (bj.month, bj.day)
+            # 2027-01-01 修复：按 (月,日) 直接排序在跨年时颠倒（1/1 排在 12/31 前），
+            # 导致 data_span 显示 "1/1~12/31"、oldest_date 误标为今天。改为按真实日期排序。
+            def _md_date(md):
+                _y = bj.year if md <= today_md else bj.year - 1
+                try:
+                    return datetime.date(_y, md[0], md[1])
+                except ValueError:
+                    return datetime.date(bj.year, 1, 1)
+            uniq = sorted(set((int(a), int(b)) for a, b in data_dates), key=_md_date)
+            oldest, newest = uniq[0], uniq[-1]
             d["meta"].pop("data_date", None)          # 废弃字段，避免前端误读
             if oldest == newest:
                 d["meta"]["data_span"] = ""           # 全部同日，各板块 tag 已标注，顶部不再重复
