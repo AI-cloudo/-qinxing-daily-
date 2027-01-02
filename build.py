@@ -54,7 +54,7 @@ def build_badges(data):
         y, mo, dd = [int(x) for x in str(meta.get('date_iso', '')).split('-')[:3]]
         today = _dt.date(y, mo, dd)
     except Exception:
-        today = _dt.date.today()
+        today = (_dt.datetime.utcnow() + _dt.timedelta(hours=8)).date()
 
     def _gap(md):
         d1 = _dt.date(today.year, md[0], md[1])
