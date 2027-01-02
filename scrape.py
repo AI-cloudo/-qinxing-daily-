@@ -165,7 +165,7 @@ def source_latest_dates(today=None):
     """
     import datetime as _dt
     if today is None:
-        today = _dt.date.today()
+        today = (_dt.datetime.utcnow() + _dt.timedelta(hours=8)).date()
     max_key = (today.month, today.day)
     out = {}
 
@@ -420,7 +420,7 @@ def backfill_broiler_history(arts, days=7):
     """从鸡病专业网历史「肉鸡行情分析」文章回填山东棚前均价，
     让白羽速览卡立刻有昨日/3天/7天趋势，而不是等 7 天攒数据"""
     out = []
-    today = datetime.date.today()
+    today = (datetime.datetime.utcnow() + datetime.timedelta(hours=8)).date()
     for i in range(days, 0, -1):
         dt = today - datetime.timedelta(days=i)
         md = "%d/%d" % (dt.month, dt.day)
@@ -1295,7 +1295,7 @@ def lag_days(ds, today=None):
     m = re.search(r"(?:(\d{4})\s*[-/年])?\s*(\d{1,2})\s*[-/月]\s*(\d{1,2})\s*日?", str(ds).strip())
     if not m:
         return None
-    today = today or datetime.date.today()
+    today = today or (datetime.datetime.utcnow() + datetime.timedelta(hours=8)).date()
     y = int(m.group(1)) if m.group(1) else today.year
     try:
         d0 = datetime.date(y, int(m.group(2)), int(m.group(3)))
@@ -1993,7 +1993,7 @@ def apply_mysteel_rooster(d, jbzyw_ok):
 
 
 def main():
-    today = datetime.date.today()
+    today = (datetime.datetime.utcnow() + datetime.timedelta(hours=8)).date()
     date_cn = "%d年%d月%d日" % (today.year, today.month, today.day)
     weekday = "周%s" % "一二三四五六日"[today.weekday()]
     date_short = "%d/%d" % (today.month, today.day)
